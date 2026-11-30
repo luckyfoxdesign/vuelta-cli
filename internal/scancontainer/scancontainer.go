@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luckyfoxdesign/vuelta/internal/containertrust"
 	"github.com/luckyfoxdesign/vuelta/internal/dockerexec"
 	"github.com/luckyfoxdesign/vuelta/internal/runlease"
 )
@@ -40,9 +41,11 @@ type Request struct {
 	User     string
 	Args     []string
 	Archive  []byte
-	Network  string
-	Proxy    string
-	Tool     string
+	// TrustedCA contains validated machine-owned public CA certificates only.
+	TrustedCA []byte
+	Network   string
+	Proxy     string
+	Tool      string
 	// TrivyDBVolume is a Vuelta-owned Docker volume containing only Trivy's
 	// verified vulnerability database. It is never derived from project input
 	// and is mounted below the otherwise ephemeral /tmp cache.
@@ -152,6 +155,18 @@ func (r Runner) Run(ctx context.Context, request Request) (result dockerexec.Res
 	if request.TrivyDBInitialize {
 		if err := initializeTrivyDatabaseVolume(ctx, docker, databaseInitializerName, request); err != nil {
 			return dockerexec.Result{}, err
+		}
+	}
+	if len(request.TrustedCA) > 0 {
+		archive, err := containertrust.Archive(request.TrustedCA)
+		if err != nil {
+			return dockerexec.Result{}, err
+		}
+		if _, err := docker.Run(ctx, dockerexec.Request{
+			Args: []string{"cp", "-a", "-", loaderName + ":/"}, Stdin: bytes.NewReader(archive),
+			Stderr: dockerexec.Capture{Mode: dockerexec.Tail, Bytes: 4 << 10},
+		}); err != nil {
+			return dockerexec.Result{}, errors.New("copy machine public CA into stopped scanner loader")
 		}
 	}
 	commitArgs := []string{"commit"}
@@ -317,6 +332,11 @@ func (r Runner) newName() (string, error) {
 }
 
 func validateRequest(request Request) error {
+	if len(request.TrustedCA) > 0 {
+		if err := containertrust.Validate(request.TrustedCA); err != nil {
+			return err
+		}
+	}
 	if !exactDigest.MatchString(request.Image) && !localImageID.MatchString(request.Image) {
 		return fmt.Errorf("scanner image %q is not pinned to an exact digest", request.Image)
 	}
@@ -438,6 +458,9 @@ func createArgs(name, image string, request Request, invocation string) []string
 			mount := "type=volume,src=" + request.TrivyDBVolume + ",dst=/tmp/trivy/db"
 			args = append(args, "--mount", mount)
 		}
+	}
+	if len(request.TrustedCA) > 0 {
+		args = append(args, "--env", containertrust.DirectoryEnvironment, "--env", containertrust.NodeEnvironment)
 	}
 	args = append(args, image)
 	return append(args, request.Args...)

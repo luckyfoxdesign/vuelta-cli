@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/luckyfoxdesign/vuelta/internal/config"
+	"github.com/luckyfoxdesign/vuelta/internal/containertrust"
 	"github.com/luckyfoxdesign/vuelta/internal/dockerexec"
 	"github.com/luckyfoxdesign/vuelta/internal/egress"
 	"github.com/luckyfoxdesign/vuelta/internal/scancontainer"
@@ -333,6 +334,10 @@ func dockerCommandWithDatabase(
 	if !exactDigest.MatchString(image) {
 		return nil, fmt.Errorf("scanner image %q is not pinned to an exact digest", image)
 	}
+	trustedCA, err := containertrust.Load(egressConfig.CACertificateFile)
+	if err != nil {
+		return nil, err
+	}
 	network, proxyURL, err := egress.ResolveWith(ctx, egressConfig, docker)
 	if err != nil {
 		return nil, err
@@ -342,7 +347,7 @@ func dockerCommandWithDatabase(
 		toolEnvironment = name
 	}
 	result, err := (scancontainer.Runner{Docker: docker}).Run(ctx, scancontainer.Request{
-		Image: image, Args: args, Archive: bundle.Archive, Network: network, Proxy: proxyURL, Tool: toolEnvironment,
+		Image: image, Args: args, Archive: bundle.Archive, TrustedCA: trustedCA, Network: network, Proxy: proxyURL, Tool: toolEnvironment,
 		TrivyDBVolume: databaseVolume, TrivyDBInitialize: initializeDatabase,
 		Memory: "2g", Tmpfs: "2g",
 		Stdout: dockerexec.Capture{Mode: dockerexec.Limit, Bytes: scannerStdoutMaxBytes},

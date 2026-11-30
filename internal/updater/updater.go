@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/luckyfoxdesign/vuelta/internal/config"
+	"github.com/luckyfoxdesign/vuelta/internal/containertrust"
 	"github.com/luckyfoxdesign/vuelta/internal/dockerexec"
 	"github.com/luckyfoxdesign/vuelta/internal/egress"
 	"github.com/luckyfoxdesign/vuelta/internal/safeerr"
@@ -80,12 +81,28 @@ func NewDockerRunnerForProfile(egressConfig config.EgressConfig, user, platform 
 // NewDockerRunnerWithProfile returns an update runner with explicit profile
 // execution constraints. Config validation owns the platform allowlist.
 func NewDockerRunnerWithProfile(docker dockerexec.Runner, egressConfig config.EgressConfig, user, platform string) DockerRunner {
-	return func(ctx context.Context, image string, args []string, workDir string) (string, error) {
+	return func(ctx context.Context, image string, args []string, workDir string) (output string, runErr error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		trustedCA, err := containertrust.Load(egressConfig.CACertificateFile)
+		if err != nil {
+			return "", err
+		}
 		network, proxyURL, err := egress.ResolveWith(ctx, egressConfig, docker)
 		if err != nil {
 			return "", err
 		}
-		return runDockerWithProfile(ctx, docker, image, args, workDir, network, proxyURL, user, platform)
+		name, cleanup, err := containertrust.Temporary(trustedCA)
+		if err != nil {
+			return "", err
+		}
+		defer func() {
+			if err := cleanup(); err != nil {
+				runErr = errors.Join(runErr, errors.New("remove temporary public CA certificate"))
+			}
+		}()
+		return runDockerWithTrustProfile(ctx, docker, image, args, workDir, network, proxyURL, user, platform, name)
 	}
 }
 
@@ -124,6 +141,13 @@ func NewReadOnlyDockerRunnerForProfile(egressConfig config.EgressConfig, user, p
 // profile execution constraints.
 func NewReadOnlyDockerRunnerWithProfile(docker dockerexec.Runner, egressConfig config.EgressConfig, user, platform string) ReadOnlyDockerRunner {
 	return func(ctx context.Context, image string, args []string, bundle scaninput.Bundle, memory string) (ReadOnlyScanOutput, error) {
+		if err := ctx.Err(); err != nil {
+			return ReadOnlyScanOutput{}, err
+		}
+		trustedCA, err := containertrust.Load(egressConfig.CACertificateFile)
+		if err != nil {
+			return ReadOnlyScanOutput{}, err
+		}
 		network, proxyURL, err := egress.ResolveWith(ctx, egressConfig, docker)
 		if err != nil {
 			return ReadOnlyScanOutput{}, err
@@ -135,7 +159,7 @@ func NewReadOnlyDockerRunnerWithProfile(docker dockerexec.Runner, egressConfig c
 			memory = defaultDiscoveryMemory
 		}
 		result, err := (scancontainer.Runner{Docker: docker}).Run(ctx, scancontainer.Request{
-			Image: image, Platform: platform, User: user, Args: args, Archive: bundle.Archive, Network: network, Proxy: proxyURL,
+			Image: image, Platform: platform, User: user, Args: args, Archive: bundle.Archive, TrustedCA: trustedCA, Network: network, Proxy: proxyURL,
 			Memory: memory, Tmpfs: "64m",
 			Stdout: dockerexec.Capture{Mode: dockerexec.Limit, Bytes: discoveryOutputMaxBytes},
 			Stderr: dockerexec.Capture{Mode: dockerexec.Excerpt, Bytes: discoveryErrorBytes},
@@ -168,13 +192,13 @@ func RunDocker(ctx context.Context, image string, args []string, workDir string)
 // runDocker starts a hardened update container using the network supplied by
 // policy. It is kept separate from the policy adapter so every updater shares
 // the same container baseline.
-func runDockerWithProfile(ctx context.Context, docker dockerexec.Runner, image string, args []string, workDir, network, proxyURL, user, platform string) (string, error) {
+func runDockerWithTrustProfile(ctx context.Context, docker dockerexec.Runner, image string, args []string, workDir, network, proxyURL, user, platform, caFile string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 
 	result, err := docker.Run(ctx, dockerexec.Request{
-		Args:     dockerRunArgsForProfile(image, args, workDir, network, proxyURL, user, platform),
+		Args:     dockerRunArgsForTrustProfile(image, args, workDir, network, proxyURL, user, platform, caFile),
 		Combined: dockerexec.Capture{Mode: dockerexec.Tail, Bytes: applyOutputTailBytes},
 	})
 	if err != nil {
@@ -203,6 +227,10 @@ func dockerRunArgsForUser(image string, args []string, workDir, network, proxyUR
 }
 
 func dockerRunArgsForProfile(image string, args []string, workDir, network, proxyURL, user, platform string) []string {
+	return dockerRunArgsForTrustProfile(image, args, workDir, network, proxyURL, user, platform, "")
+}
+
+func dockerRunArgsForTrustProfile(image string, args []string, workDir, network, proxyURL, user, platform, caFile string) []string {
 	if user == "" {
 		user = "65532:65532"
 	}
@@ -228,7 +256,11 @@ func dockerRunArgsForProfile(image string, args []string, workDir, network, prox
 		"--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
 		"-v", fmt.Sprintf("%s:/project", workDir),
 		"-w", "/project",
-		image,
 	)
+	if caFile != "" {
+		dockerArgs = append(dockerArgs, "--mount", "type=bind,src="+caFile+",dst="+containertrust.CertificatePath+",readonly",
+			"--env", containertrust.DirectoryEnvironment, "--env", containertrust.NodeEnvironment)
+	}
+	dockerArgs = append(dockerArgs, image)
 	return append(dockerArgs, args...)
 }
