@@ -41,5 +41,6 @@ update:
     network: vuelta-cli-update-egress
     proxy_container: vuelta-cli-egress-proxy
     proxy_url: http://vuelta-cli-egress-proxy:3128
+    # ca_certificate_file: /usr/local/share/ca-certificates/operator-proxy-ca.crt
   # toolchain_profiles: [] # optional explicit digest-pinned operator overrides
 workspaces: [] # add exact projects with `vuelta project add PATH --yes`

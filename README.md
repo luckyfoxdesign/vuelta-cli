@@ -95,6 +95,25 @@ previously produced an incomplete scan; this is not a verified no-fix outcome.
 
 ## Configuration and security
 
+For a TLS-inspecting operator proxy, machine config can explicitly set
+`update.egress.ca_certificate_file` to an absolute public `.crt` bundle. Unset
+keeps the normal system trust behavior. The file must contain only public CA
+certificates, be at most 1 MiB, have real directory parents, and be a regular file
+without group/world write permission. Credential-shaped paths, symlinks, private
+keys and invalid/non-CA certificates are refused before network execution.
+
+This authority is not available in `.vuelta.yaml`. Scanner/discovery containers
+receive a separate read-only CA layer outside `/project`; mutable repair gets
+only a protected temporary public certificate mounted read-only and cleaned up
+after the command. TLS verification, Linux system roots, Node built-in roots,
+pinned images and the managed registry allowlist remain enabled. Trivy/Go uses
+an additional certificate directory; Node uses `NODE_EXTRA_CA_CERTS`. Other
+runtime-specific trust stores are not claimed by this Node repair acceptance.
+
+Reference behavior: [Go system trust](https://go.dev/src/crypto/x509/root_linux.go),
+[Node additional CAs](https://nodejs.org/api/cli.html#node_extra_ca_certsfile), and
+[Trivy custom CAs](https://trivy.dev/docs/latest/guide/references/troubleshooting/).
+
 `config init`, `config validate`, `config migrate`, `project list`, `project add`
 and `environment bootstrap` are the supported helpers. Toolchain defaults are
 embedded and built on demand. Schema 1 retains legacy data fields for existing

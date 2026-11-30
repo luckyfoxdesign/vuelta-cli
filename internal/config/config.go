@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luckyfoxdesign/vuelta/internal/containertrust"
 	"github.com/luckyfoxdesign/vuelta/internal/ecosystem"
 	"github.com/luckyfoxdesign/vuelta/internal/ecosystems/catalog"
 	"github.com/luckyfoxdesign/vuelta/internal/gitpath"
@@ -220,6 +221,8 @@ type EgressConfig struct {
 	ProxyContainer string `yaml:"proxy_container"`
 	ProxyURL       string `yaml:"proxy_url"`
 	Persistent     bool   `yaml:"persistent,omitempty"`
+	// CACertificateFile is explicit machine authority, never project policy.
+	CACertificateFile string `yaml:"ca_certificate_file,omitempty"`
 }
 
 const (
@@ -755,6 +758,11 @@ func (c Config) SnapshotPolicyHash(ws Workspace) (string, error) {
 
 func validateEgress(c EgressConfig) []error {
 	var errs []error
+	if c.CACertificateFile != "" {
+		if err := containertrust.ValidatePath(c.CACertificateFile); err != nil {
+			errs = append(errs, fmt.Errorf("update.egress.ca_certificate_file: %w", err))
+		}
+	}
 	namePattern := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	if !namePattern.MatchString(c.Network) {
 		errs = append(errs, errors.New("update.egress.network: required and must be a Docker network name"))
