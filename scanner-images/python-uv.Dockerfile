@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 ARG UV_IMAGE
 ARG BASE_IMAGE
 FROM ${UV_IMAGE} AS uv

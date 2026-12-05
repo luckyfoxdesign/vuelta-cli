@@ -271,6 +271,9 @@ type assetIdentity struct {
 	Contract     string `json:"contract"`
 }
 
+// ensureAsset builds the proxy without --pull: its base is digest-pinned, so a
+// locally present base is already the exact reviewed image and Docker pulls
+// only when it is absent.
 func ensureAsset(ctx context.Context, docker dockerexec.Runner) (string, string, error) {
 	contract := assetContract()
 	tag := "vuelta-egress-cache:" + contract
@@ -299,7 +302,7 @@ func ensureAsset(ctx context.Context, docker dockerexec.Runner) (string, string,
 	buildCtx, cancel := context.WithTimeout(ctx, proxyBuildTimeout)
 	defer cancel()
 	if _, err := docker.Run(buildCtx, dockerexec.Request{
-		Args: []string{"build", "--pull", "--label", contractLabel + "=" + contract, "--file", "Dockerfile", "--iidfile", iidPath, "."}, Dir: root,
+		Args: []string{"build", "--label", contractLabel + "=" + contract, "--file", "Dockerfile", "--iidfile", iidPath, "."}, Dir: root,
 		Stdout: dockerexec.Capture{Mode: dockerexec.Tail, Bytes: 8 << 10},
 		Stderr: dockerexec.Capture{Mode: dockerexec.Tail, Bytes: 16 << 10},
 	}); err != nil {

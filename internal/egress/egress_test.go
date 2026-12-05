@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,9 @@ type lifecycleDocker struct {
 	neverHealthy       bool
 	scannerInvocations map[string]string
 	scannerContainerID string
-	calls              [][]string
+	// uncachedAsset makes the proxy cache tag absent so ensureAsset builds.
+	uncachedAsset bool
+	calls         [][]string
 }
 
 func (d *lifecycleDocker) Path() (string, error) { return "/usr/bin/docker", nil }
@@ -40,6 +43,14 @@ func (d *lifecycleDocker) Run(_ context.Context, request dockerexec.Request) (do
 	args := request.Args
 	if len(args) < 2 {
 		return dockerexec.Result{}, errors.New("unexpected command")
+	}
+	if args[0] == "build" {
+		for index, argument := range args {
+			if argument == "--iidfile" && index+1 < len(args) {
+				return dockerexec.Result{}, os.WriteFile(args[index+1], []byte(testImageID+"\n"), 0o600)
+			}
+		}
+		return dockerexec.Result{}, errors.New("build without iidfile")
 	}
 	switch strings.Join(args[:2], " ") {
 	case "network inspect":
@@ -128,8 +139,11 @@ func (d *lifecycleDocker) Run(_ context.Context, request dockerexec.Request) (do
 		d.running, d.healthy = true, !d.neverHealthy
 		return dockerexec.Result{Stdout: []byte("vuelta-egress-proxy")}, nil
 	case "image inspect":
+		if d.uncachedAsset && strings.HasPrefix(args[len(args)-1], "vuelta-egress-cache:") {
+			return dockerexec.Result{}, errors.New("missing image")
+		}
 		return dockerexec.Result{Stdout: []byte(`{"id":"` + testImageID + `","os":"linux","architecture":"amd64","user":"65532:65532","contract":"` + assetContract() + `"}`)}, nil
-	case "image ls", "network ls":
+	case "image tag", "image ls", "network ls":
 		return dockerexec.Result{}, nil
 	default:
 		return dockerexec.Result{}, errors.New("unexpected command: " + strings.Join(args, " "))
@@ -450,10 +464,21 @@ func TestEmbeddedAssetContractIsDigestPinnedAndStable(t *testing.T) {
 	if len(contract) != 64 || !strings.Contains(proxyDockerfile, "@sha256:") || strings.Contains(proxyDockerfile, "COPY egress/") {
 		t.Fatalf("asset contract %q or Dockerfile is not self-contained and pinned", contract)
 	}
-	docker := &lifecycleDocker{}
+	docker := &lifecycleDocker{uncachedAsset: true}
 	imageID, gotContract, err := ensureAsset(context.Background(), docker)
 	if err != nil || imageID != testImageID || gotContract != contract {
 		t.Fatalf("ensureAsset = %q, %q, %v", imageID, gotContract, err)
+	}
+	if !commandSeen(docker.calls, "build") {
+		t.Fatalf("proxy build was not invoked: %v", docker.calls)
+	}
+	for _, call := range docker.calls {
+		if len(call) > 0 && call[0] == "build" && (containsValue(call, "--pull") || containsValue(call, "--pull=true")) {
+			t.Fatalf("proxy build forces a registry pull: %v", call)
+		}
+	}
+	if strings.Contains(proxyDockerfile, "# syntax=") {
+		t.Fatal("proxy Dockerfile pins a remote BuildKit frontend")
 	}
 }
 
