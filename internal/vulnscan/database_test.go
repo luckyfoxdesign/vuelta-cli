@@ -74,6 +74,10 @@ func TestTrivyDatabaseRetryClassification(t *testing.T) {
 		wantCall int
 	}{
 		{name: "timeout", message: "download vulnerability database: i/o timeout", wantKind: FailureTransientTransport, wantCall: 3},
+		{name: "textual bad gateway", message: "download vulnerability database: Bad Gateway", wantKind: FailureTransientTransport, wantCall: 3},
+		{name: "textual service unavailable", message: "download vulnerability database: Service Unavailable", wantKind: FailureTransientTransport, wantCall: 3},
+		{name: "textual gateway timeout", message: "download vulnerability database: Gateway Timeout", wantKind: FailureTransientTransport, wantCall: 3},
+		{name: "authorization before gateway", message: "download vulnerability database: unauthorized: bad gateway", wantKind: FailureAuthorization, wantCall: 1},
 		{name: "authorization", message: "download vulnerability database: unauthorized: authentication required", wantKind: FailureAuthorization, wantCall: 1},
 		{name: "artifact unavailable", message: "download vulnerability database: manifest unknown", wantKind: FailureArtifactUnavailable, wantCall: 1},
 		{name: "digest mismatch", message: "download vulnerability database: digest mismatch", wantKind: FailureIntegrity, wantCall: 1},
