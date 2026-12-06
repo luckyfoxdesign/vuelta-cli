@@ -110,6 +110,33 @@ pinned images and the managed registry allowlist remain enabled. Trivy/Go uses
 an additional certificate directory; Node uses `NODE_EXTRA_CA_CERTS`. Other
 runtime-specific trust stores are not claimed by this Node repair acceptance.
 
+The same admitted CA also reaches the local Node scanner/repair image build
+(`node-ncu`, `node-pnpm`) as a BuildKit secret mounted only for the `npm install`
+step. It never enters an image layer, the build cache or the scanner cache key.
+Bun and Python image builds do not receive it.
+
+Embedded scanner images and the egress proxy build without `--pull`: a base image
+already present in the approved daemon is reused and Docker pulls only when it is
+absent. Scanner Dockerfiles use BuildKit's built-in frontend, so a build makes no
+extra frontend request. To build without Docker Hub, provide the exact base
+references locally (for example `node:22-bookworm-slim` and the egress proxy's
+digest-pinned `golang:1.26-alpine@sha256:...`) under their original names; a base
+loaded under another repository name is not matched and BuildKit still queries the
+registry.
+
+Embedded scanner builds require BuildKit through the Docker `buildx` CLI plugin.
+Vuelta runs Docker with an isolated, credential-free `DOCKER_CONFIG`, so plugins
+from `~/.docker/cli-plugins` (where OrbStack and Docker Desktop link buildx) are
+never loaded. A buildx in Docker's system plugin directories (for example
+`/usr/libexec/docker/cli-plugins` on Linux) works as before. Otherwise, on macOS
+Vuelta checks only fixed locations: the OrbStack and Docker Desktop application
+bundles, then `/opt/homebrew/lib/docker/cli-plugins`. The first plugin that is a
+regular executable, owned by root or the current user and not group/world
+writable is linked as the only entry of the isolated `cli-plugins` directory and
+re-checked before every Docker command. Without buildx, scanner builds stop
+before the build with `toolchain_buildkit_unavailable`; there is no legacy-builder
+fallback.
+
 Reference behavior: [Go system trust](https://go.dev/src/crypto/x509/root_linux.go),
 [Node additional CAs](https://nodejs.org/api/cli.html#node_extra_ca_certsfile), and
 [Trivy custom CAs](https://trivy.dev/docs/latest/guide/references/troubleshooting/).

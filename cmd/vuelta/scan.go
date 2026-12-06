@@ -1114,6 +1114,7 @@ func isPartialCapabilityFailure(failure *jsonCommandError) bool {
 		string(toolchain.BuildFailureRegistry),
 		string(toolchain.BuildFailureDocker),
 		string(toolchain.BuildFailureCancelled),
+		string(toolchain.BuildFailureBuildKitUnavailable),
 		ecosystem.RuntimeConstraintInvalid,
 		ecosystem.RuntimeConstraintUnsupportedSyntax,
 		ecosystem.RuntimeConstraintNoCompatible:
@@ -1517,6 +1518,8 @@ func scanFailureContract(code, hint string, err error) (string, string) {
 			return string(buildErr.Kind), "Retry after registry and approved egress availability are restored"
 		case toolchain.BuildFailureCancelled:
 			return string(buildErr.Kind), "Retry the scan after the cancellation source is resolved"
+		case toolchain.BuildFailureBuildKitUnavailable:
+			return string(buildErr.Kind), "Install Docker buildx in a Docker system plugin directory or use OrbStack, Docker Desktop, or Homebrew's /opt/homebrew/lib/docker/cli-plugins; Vuelta never loads plugins from ~/.docker"
 		default:
 			return string(buildErr.Kind), "Review the bounded scanner build diagnostic and Docker builder health"
 		}

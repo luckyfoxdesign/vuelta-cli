@@ -138,6 +138,9 @@ type Options struct {
 	// Endpoints selects the first reachable trusted endpoint, once per executor.
 	// It must not be combined with Endpoint.
 	Endpoints []Endpoint
+
+	// plugins overrides the compiled-in buildx plugin layout in tests.
+	plugins *pluginLayout
 }
 
 // ProbeOptions supplies the explicit socket plus test seams for trusted
@@ -152,7 +155,9 @@ type ProbeOptions struct {
 }
 
 // Executor binds all of its invocations to one resolved Docker CLI and one
-// empty, protected Docker configuration directory.
+// protected, credential-free Docker configuration directory. That directory's
+// cli-plugins holds at most one entry: a verified buildx plugin from a
+// compiled-in location, exposed only when the CLI's system plugin path has none.
 type Executor struct {
 	options   Options
 	once      sync.Once
@@ -162,6 +167,9 @@ type Executor struct {
 	host      string
 	configDir string
 	info      os.FileInfo
+	// buildx is the verified plugin exposed through the isolated config, or
+	// zero when the CLI needs none from Vuelta.
+	buildx verifiedExecutable
 
 	verifyMu sync.Mutex
 	verified bool
@@ -295,16 +303,15 @@ func (e *Executor) Run(ctx context.Context, request Request) (Result, error) {
 }
 
 // recheckExecutable narrows the window between verifying the Docker CLI and
-// starting it: the file must still be the same inode with the same mode, size,
-// and modification time that passed verification.
+// any exposed buildx plugin and starting the CLI: each file must still be the
+// same inode with the same mode, size, and modification time that passed
+// verification.
 func (e *Executor) recheckExecutable() error {
-	info, err := os.Stat(e.path)
-	if err != nil {
-		return fmt.Errorf("re-inspect approved Docker CLI: %w", err)
+	if err := (verifiedExecutable{path: e.path, info: e.info}).recheck("approved Docker CLI"); err != nil {
+		return err
 	}
-	if !os.SameFile(e.info, info) || info.Mode() != e.info.Mode() ||
-		info.Size() != e.info.Size() || !info.ModTime().Equal(e.info.ModTime()) {
-		return errors.New("approved Docker CLI changed after verification")
+	if e.buildx.path != "" {
+		return e.buildx.recheck(buildxLabel)
 	}
 	return nil
 }
@@ -326,30 +333,8 @@ func (e *Executor) initializeContext(ctx context.Context) {
 			e.err = fmt.Errorf("resolve approved Docker CLI: %w", err)
 			return
 		}
-		path, err = filepath.Abs(path)
+		cli, err := verifyExecutable(path, "approved Docker CLI")
 		if err != nil {
-			e.err = fmt.Errorf("resolve approved Docker CLI absolute path: %w", err)
-			return
-		}
-		path, err = filepath.EvalSymlinks(path)
-		if err != nil {
-			e.err = fmt.Errorf("resolve approved Docker CLI symlinks: %w", err)
-			return
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			e.err = fmt.Errorf("inspect approved Docker CLI: %w", err)
-			return
-		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-			e.err = errors.New("approved Docker CLI is not an executable regular file")
-			return
-		}
-		if info.Mode().Perm()&0o022 != 0 {
-			e.err = errors.New("approved Docker CLI is writable by group or other")
-			return
-		}
-		if err := validateOwner(info); err != nil {
 			e.err = err
 			return
 		}
@@ -369,8 +354,21 @@ func (e *Executor) initializeContext(ctx context.Context) {
 			e.err = err
 			return
 		}
-		e.path = path
-		e.info = info
+		layout := defaultPluginLayout(runtime.GOOS)
+		if e.options.plugins != nil {
+			layout = *e.options.plugins
+		}
+		buildx := resolveBuildxPlugin(layout)
+		if err := exposeBuildxPlugin(configDir, buildx.path); err != nil {
+			if e.options.ConfigDir == "" {
+				_ = os.RemoveAll(configDir)
+			}
+			e.err = err
+			return
+		}
+		e.path = cli.path
+		e.info = cli.info
+		e.buildx = buildx
 		// Docker Desktop's macOS CLI needs a home directory even when an
 		// explicit Unix socket and DOCKER_CONFIG are supplied. Without HOME it
 		// can hang while probing `docker info`. Keep both HOME and TMPDIR inside
@@ -411,7 +409,7 @@ func (e *Executor) initializeOrdered(ctx context.Context) {
 		err := candidate.Verify(ctx)
 		if err == nil {
 			e.path, e.env, e.host = candidate.path, candidate.env, candidate.host
-			e.configDir, e.info = candidate.configDir, candidate.info
+			e.configDir, e.info, e.buildx = candidate.configDir, candidate.info, candidate.buildx
 			e.options.Endpoint = endpoint
 			e.verified = true
 			return

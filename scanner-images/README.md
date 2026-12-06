@@ -82,8 +82,9 @@ Refreshing a scanner is a reviewed source change, not a background download:
    `scan`.
 3. Update only exact versions in the matching adapter under
    `internal/ecosystems/` and its build arguments. The build contract and
-   embedded inputs change the cache key; `docker build --pull` refreshes the
-   reviewed base tag.
+   embedded inputs change the cache key. Vuelta builds without `--pull`, so
+   refresh the reviewed base tag explicitly (`docker pull <base tag>`) before
+   rebuilding; otherwise an already present local base is reused.
 4. Run the Docker test, race, and lint services plus the real-engine matrix
    for npm, pnpm, Poetry, and uv. That matrix is the registry/network command
    smoke test; the pre-cache probe separately proves hardened startup.

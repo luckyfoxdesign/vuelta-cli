@@ -14,6 +14,10 @@ const (
 	BuildFailureRegistry           BuildFailureKind = "toolchain_registry_unavailable"
 	BuildFailureDocker             BuildFailureKind = "toolchain_build_failed"
 	BuildFailureCancelled          BuildFailureKind = "toolchain_build_cancelled"
+	// BuildFailureBuildKitUnavailable means the approved Docker CLI cannot run
+	// the buildx plugin under Vuelta's isolated config. Embedded scanner builds
+	// need BuildKit and never fall back to the legacy builder.
+	BuildFailureBuildKitUnavailable BuildFailureKind = "toolchain_buildkit_unavailable"
 )
 
 // BuildError carries only approved identity and bounded sanitized diagnostics.

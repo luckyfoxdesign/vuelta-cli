@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/luckyfoxdesign/vuelta/internal/config"
+	"github.com/luckyfoxdesign/vuelta/internal/containertrust"
 	"github.com/luckyfoxdesign/vuelta/internal/dockerexec"
 	"github.com/luckyfoxdesign/vuelta/internal/ecosystem"
 	"github.com/luckyfoxdesign/vuelta/internal/ecosystems/catalog"
@@ -28,7 +29,13 @@ const scannerBuildTimeout = 20 * time.Minute
 const (
 	scannerBuildContractVersion = 2
 	scannerValidationTimeout    = 2 * time.Minute
+	buildKitProbeTimeout        = 30 * time.Second
 )
+
+// buildCASecretID names the BuildKit secret that carries the optional machine
+// CA. Embedded Dockerfiles mount it only for their install step, so the
+// certificate never enters an image layer, the build cache or the cache key.
+const buildCASecretID = "vuelta_machine_ca"
 
 var localImageIDPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -56,7 +63,7 @@ func Prepare(ctx context.Context, ws config.Workspace, cfg config.Config, docker
 	if err != nil {
 		return Prepared{}, err
 	}
-	return prepareSelection(ctx, selection, docker, announce)
+	return prepareSelection(ctx, selection, cfg.Update.Egress.CACertificateFile, docker, announce)
 }
 
 // PrepareForFix resolves a repair-capable adapter independently of latest
@@ -101,10 +108,13 @@ func PrepareForFix(ctx context.Context, ws config.Workspace, cfg config.Config, 
 		selection.Source = SourceDefault
 		selection.build = &buildSpec{Dockerfile: spec.Dockerfile, Args: spec.BuildArgs}
 	}
-	return prepareSelection(ctx, selection, docker, announce)
+	return prepareSelection(ctx, selection, cfg.Update.Egress.CACertificateFile, docker, announce)
 }
 
-func prepareSelection(ctx context.Context, selection Selection, docker dockerexec.Runner, announce func(string)) (Prepared, error) {
+// prepareSelection returns an override as-is, reuses a validated cache tag, or
+// builds the embedded default. caFile is the optional machine CA admitted only
+// for the build's install stage; it never affects the cache key.
+func prepareSelection(ctx context.Context, selection Selection, caFile string, docker dockerexec.Runner, announce func(string)) (Prepared, error) {
 	if selection.Source == SourceOverride {
 		identity, identityErr := IdentityForResolvedProfile(selection.Profile, selection.Source, selection.Profile.Image)
 		if identityErr != nil {
@@ -142,7 +152,7 @@ func prepareSelection(ctx context.Context, selection Selection, docker dockerexe
 	if announce != nil {
 		announce(fmt.Sprintf("building %s locally for %s (cache %s)", selection.Profile.ID, selection.Profile.Platform, cacheKey[:12]))
 	}
-	if err := buildDefault(ctx, docker, selection, tag); err != nil {
+	if err := buildDefault(ctx, docker, selection, tag, caFile); err != nil {
 		return Prepared{}, err
 	}
 	imageID, err := InspectImageID(ctx, docker, tag)
@@ -218,10 +228,28 @@ func embeddedEntries() ([]embeddedEntry, error) {
 	return entries, nil
 }
 
-func buildDefault(ctx context.Context, docker dockerexec.Runner, selection Selection, tag string) error {
+// buildDefault builds without --pull: a base image already present in the
+// approved daemon is reused, and Docker pulls only when it is absent.
+func buildDefault(ctx context.Context, docker dockerexec.Runner, selection Selection, tag, caFile string) (buildErr error) {
 	if selection.build == nil {
 		return errors.New("default scanner build recipe is missing")
 	}
+	trustedCA, err := containertrust.Load(caFile)
+	if err != nil {
+		return fmt.Errorf("admit machine CA for scanner build: %w", err)
+	}
+	if err := requireBuildKit(ctx, docker, selection.Profile); err != nil {
+		return err
+	}
+	caSecret, cleanupCA, err := buildCASecret(trustedCA)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := cleanupCA(); err != nil {
+			buildErr = errors.Join(buildErr, errors.New("remove temporary scanner build CA"))
+		}
+	}()
 	root, err := os.MkdirTemp("", "vuelta-scanner-build-")
 	if err != nil {
 		return fmt.Errorf("create scanner build context: %w", err)
@@ -241,7 +269,10 @@ func buildDefault(ctx context.Context, docker dockerexec.Runner, selection Selec
 		}
 	}
 	iidPath := filepath.Join(root, "image.id")
-	args := []string{"build", "--pull", "--progress", "plain", "--platform", selection.Profile.Platform, "--file", filepath.Join("scanner-images", selection.build.Dockerfile), "--iidfile", iidPath}
+	args := []string{"build", "--progress", "plain", "--platform", selection.Profile.Platform, "--file", filepath.Join("scanner-images", selection.build.Dockerfile), "--iidfile", iidPath}
+	if caSecret != "" {
+		args = append(args, "--secret", caSecret)
+	}
 	argNames := make([]string, 0, len(selection.build.Args))
 	for name := range selection.build.Args {
 		argNames = append(argNames, name)
@@ -279,6 +310,47 @@ func buildDefault(ctx context.Context, docker dockerexec.Runner, selection Selec
 		return fmt.Errorf("publish validated scanner cache tag: %w", err)
 	}
 	return nil
+}
+
+// requireBuildKit fails before any build work when the approved Docker CLI
+// cannot start buildx. Without it Docker silently selects the legacy builder,
+// which rejects --progress and BuildKit secrets with an unhelpful usage error.
+func requireBuildKit(ctx context.Context, docker dockerexec.Runner, profile config.ToolchainProfile) error {
+	probeCtx, cancel := context.WithTimeout(ctx, buildKitProbeTimeout)
+	defer cancel()
+	result, err := docker.Run(probeCtx, dockerexec.Request{
+		Args:   []string{"buildx", "version"},
+		Stderr: dockerexec.Capture{Mode: dockerexec.Tail, Bytes: 4 << 10},
+	})
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return classifyBuildError(profile, result, err)
+	}
+	category, exitCode, _ := dockerexec.Classify(err)
+	return &BuildError{
+		Kind: BuildFailureBuildKitUnavailable, Manager: profile.PackageManager, Version: profile.PackageManagerVersion,
+		Category: category, ExitCode: exitCode,
+		Detail:    "Docker buildx is unavailable to Vuelta's isolated Docker CLI; embedded scanner builds require BuildKit",
+		Unwrapped: err,
+	}
+}
+
+// buildCASecret writes an admitted CA to a protected public-only temporary
+// file outside the build context and returns the BuildKit --secret value.
+// Without a CA it returns an empty value and a no-op cleanup.
+func buildCASecret(trustedCA []byte) (string, func() error, error) {
+	name, cleanup, err := containertrust.Temporary(trustedCA)
+	if err != nil || name == "" {
+		return "", cleanup, err
+	}
+	// The --secret value is a comma-separated CSV field list.
+	if strings.ContainsAny(name, ",\"\n") {
+		_ = cleanup()
+		return "", func() error { return nil }, errors.New("temporary scanner build CA path is not representable as a build secret")
+	}
+	return "id=" + buildCASecretID + ",src=" + name, cleanup, nil
 }
 
 func classifyBuildError(profile config.ToolchainProfile, result dockerexec.Result, err error) error {
