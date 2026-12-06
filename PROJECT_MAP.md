@@ -115,6 +115,7 @@ make build                     # both cross-build targets
 ## Known Sharp Edges
 
 - Package scanner defaults are embedded and built locally on demand; `update.toolchain_profiles` is only an explicit digest-pinned operator override.
+- The isolated `DOCKER_CONFIG` hides `~/.docker/cli-plugins`. On macOS `dockerexec` exposes one verified buildx from a compiled-in list (OrbStack, Docker Desktop, `/opt/homebrew`) only when Docker's system plugin directories have none; scanner builds probe `buildx version` first and fail as `toolchain_buildkit_unavailable` rather than fall back to the legacy builder.
 - Scanner and egress proxy builds run without `--pull` and reuse a present local base; the scanner Dockerfiles have no `# syntax` line. `update.egress.ca_certificate_file` reaches only the Node install step as the BuildKit secret `vuelta_machine_ca`, outside the cache key.
 - Container scans lazily build the embedded egress proxy, verify its exact local image identity, and manage only labeled Vuelta-owned network/container resources; no source checkout or Compose startup is required.
 - `.golangci.yml` targets golangci-lint v2's config schema (`version: "2"`), matching the tag-and-digest-pinned `golangci/golangci-lint:v2.12.2-alpine` image in `compose.yml`; refresh its multi-platform index digest with the controlled process in `README.md`.

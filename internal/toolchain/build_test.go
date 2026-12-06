@@ -39,6 +39,8 @@ type cacheDocker struct {
 	platform       string
 	metadataUser   string
 	scannerVersion string
+	buildxProbes   int
+	noBuildx       bool
 }
 
 func (d *cacheDocker) Path() (string, error) { return "/usr/bin/docker", nil }
@@ -57,6 +59,13 @@ func (d *cacheDocker) Run(_ context.Context, request dockerexec.Request) (docker
 			return dockerexec.Result{Stdout: metadata}, nil
 		}
 		return dockerexec.Result{Stdout: []byte(imageID + "\n")}, nil
+	}
+	if len(request.Args) == 2 && request.Args[0] == "buildx" && request.Args[1] == "version" {
+		d.buildxProbes++
+		if d.noBuildx {
+			return dockerexec.Result{Stderr: []byte("docker: unknown command: docker buildx")}, errors.New("buildx unavailable")
+		}
+		return dockerexec.Result{}, nil
 	}
 	if len(request.Args) > 0 && request.Args[0] == "build" {
 		d.buildDirs = append(d.buildDirs, request.Dir)
@@ -156,6 +165,34 @@ func TestPrepareReportsBuildFailure(t *testing.T) {
 	var buildErr *BuildError
 	if !errors.As(err, &buildErr) || buildErr.Kind != BuildFailureDocker {
 		t.Fatalf("Prepare error = %v", err)
+	}
+}
+
+func TestPrepareRequiresBuildKitBeforeBuilding(t *testing.T) {
+	docker := &cacheDocker{images: map[string]string{}, metadataUser: "10001:10001", noBuildx: true}
+	_, err := Prepare(context.Background(), npmWorkspace(t), config.Config{}, docker, nil)
+	var buildErr *BuildError
+	if !errors.As(err, &buildErr) || buildErr.Kind != BuildFailureBuildKitUnavailable {
+		t.Fatalf("Prepare error = %v", err)
+	}
+	if !strings.Contains(err.Error(), "buildx is unavailable") || !strings.Contains(err.Error(), "BuildKit") {
+		t.Fatalf("error does not name BuildKit: %v", err)
+	}
+	if docker.buildxProbes != 1 || len(docker.buildArgs) != 0 {
+		t.Fatalf("probes=%d builds=%q; legacy builder must not run", docker.buildxProbes, docker.buildArgs)
+	}
+}
+
+func TestPrepareProbesBuildKitOnlyWhenBuilding(t *testing.T) {
+	workspace := npmWorkspace(t)
+	docker := &cacheDocker{images: map[string]string{}, metadataUser: "10001:10001"}
+	for range 2 {
+		if _, err := Prepare(context.Background(), workspace, config.Config{}, docker, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if docker.buildxProbes != 1 || docker.builds != 1 {
+		t.Fatalf("probes=%d builds=%d", docker.buildxProbes, docker.builds)
 	}
 }
 

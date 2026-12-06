@@ -29,6 +29,7 @@ const scannerBuildTimeout = 20 * time.Minute
 const (
 	scannerBuildContractVersion = 2
 	scannerValidationTimeout    = 2 * time.Minute
+	buildKitProbeTimeout        = 30 * time.Second
 )
 
 // buildCASecretID names the BuildKit secret that carries the optional machine
@@ -237,6 +238,9 @@ func buildDefault(ctx context.Context, docker dockerexec.Runner, selection Selec
 	if err != nil {
 		return fmt.Errorf("admit machine CA for scanner build: %w", err)
 	}
+	if err := requireBuildKit(ctx, docker, selection.Profile); err != nil {
+		return err
+	}
 	caSecret, cleanupCA, err := buildCASecret(trustedCA)
 	if err != nil {
 		return err
@@ -306,6 +310,31 @@ func buildDefault(ctx context.Context, docker dockerexec.Runner, selection Selec
 		return fmt.Errorf("publish validated scanner cache tag: %w", err)
 	}
 	return nil
+}
+
+// requireBuildKit fails before any build work when the approved Docker CLI
+// cannot start buildx. Without it Docker silently selects the legacy builder,
+// which rejects --progress and BuildKit secrets with an unhelpful usage error.
+func requireBuildKit(ctx context.Context, docker dockerexec.Runner, profile config.ToolchainProfile) error {
+	probeCtx, cancel := context.WithTimeout(ctx, buildKitProbeTimeout)
+	defer cancel()
+	result, err := docker.Run(probeCtx, dockerexec.Request{
+		Args:   []string{"buildx", "version"},
+		Stderr: dockerexec.Capture{Mode: dockerexec.Tail, Bytes: 4 << 10},
+	})
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return classifyBuildError(profile, result, err)
+	}
+	category, exitCode, _ := dockerexec.Classify(err)
+	return &BuildError{
+		Kind: BuildFailureBuildKitUnavailable, Manager: profile.PackageManager, Version: profile.PackageManagerVersion,
+		Category: category, ExitCode: exitCode,
+		Detail:    "Docker buildx is unavailable to Vuelta's isolated Docker CLI; embedded scanner builds require BuildKit",
+		Unwrapped: err,
+	}
 }
 
 // buildCASecret writes an admitted CA to a protected public-only temporary

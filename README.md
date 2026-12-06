@@ -124,6 +124,19 @@ digest-pinned `golang:1.26-alpine@sha256:...`) under their original names; a bas
 loaded under another repository name is not matched and BuildKit still queries the
 registry.
 
+Embedded scanner builds require BuildKit through the Docker `buildx` CLI plugin.
+Vuelta runs Docker with an isolated, credential-free `DOCKER_CONFIG`, so plugins
+from `~/.docker/cli-plugins` (where OrbStack and Docker Desktop link buildx) are
+never loaded. A buildx in Docker's system plugin directories (for example
+`/usr/libexec/docker/cli-plugins` on Linux) works as before. Otherwise, on macOS
+Vuelta checks only fixed locations: the OrbStack and Docker Desktop application
+bundles, then `/opt/homebrew/lib/docker/cli-plugins`. The first plugin that is a
+regular executable, owned by root or the current user and not group/world
+writable is linked as the only entry of the isolated `cli-plugins` directory and
+re-checked before every Docker command. Without buildx, scanner builds stop
+before the build with `toolchain_buildkit_unavailable`; there is no legacy-builder
+fallback.
+
 Reference behavior: [Go system trust](https://go.dev/src/crypto/x509/root_linux.go),
 [Node additional CAs](https://nodejs.org/api/cli.html#node_extra_ca_certsfile), and
 [Trivy custom CAs](https://trivy.dev/docs/latest/guide/references/troubleshooting/).

@@ -4,4 +4,4 @@ package dockerexec
 
 import "os"
 
-func validateOwner(os.FileInfo) error { return nil }
+func validateOwner(os.FileInfo, string) error { return nil }
