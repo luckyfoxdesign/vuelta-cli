@@ -572,7 +572,10 @@ func classifyDatabaseFailure(err error) DatabaseFailure {
 		strings.Contains(lower, "connection refused"), strings.Contains(lower, "temporarily unavailable"),
 		strings.Contains(lower, "i/o timeout"), strings.Contains(lower, "tls handshake timeout"),
 		strings.Contains(lower, "no such host"), status == "408", status == "429",
-		strings.HasPrefix(status, "5"):
+		strings.HasPrefix(status, "5"),
+		// Proxies and registries may report these without a numeric code.
+		strings.Contains(lower, "bad gateway"), strings.Contains(lower, "service unavailable"),
+		strings.Contains(lower, "gateway timeout"):
 		return FailureTransientTransport
 	default:
 		return FailureInvalidDatabase
