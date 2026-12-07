@@ -47,6 +47,10 @@ type Finding struct {
 	Aliases          []string
 	Ecosystem        string
 	Dependency       string
+	// AffectedRange is the vulnerable version range from a source that does
+	// not report installed versions (GitHub Dependabot). It is local repair
+	// evidence only and is not part of the JSON finding contract.
+	AffectedRange string `json:"-"`
 }
 
 // JSONFinding is the version-1 public finding contract. Empty fixed_versions

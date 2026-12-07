@@ -98,6 +98,87 @@ type Engine struct {
 	Scan    func(context.Context, string, config.Workspace, config.Config, bool) (vulnscan.Report, error)
 	Prepare func(context.Context, config.Workspace, config.Config) (config.ToolchainProfile, error)
 	Command func(context.Context, config.ToolchainProfile, []string, string) (string, error)
+	// Advisories returns GitHub advisories affecting exact package versions.
+	// Dependabot candidates are checked through it because repository alerts
+	// cannot see an unpushed private copy.
+	Advisories func(context.Context, config.Config, string, map[string][]string) ([]vulnscan.Finding, error)
+}
+
+const dependabotSource = "github-dependabot"
+
+// advisoryEcosystem maps a fix-capable stack to its GitHub advisory ecosystem.
+func advisoryEcosystem(stack string) string {
+	switch stack {
+	case "node":
+		return "npm"
+	case "python":
+		return "pip"
+	}
+	return ""
+}
+
+// verifyDependabot confirms a Dependabot finding against the local lockfile.
+// The source reports a vulnerable range, never the installed version, so a
+// repair proceeds only when exactly one installed version is known and lies
+// inside that range. It returns the repair reason.
+func verifyDependabot(r Repair, ecosystemName string, packageErr error) string {
+	switch r.Reason {
+	case "filtered", "no_fix", "invalid_package":
+		return r.Reason
+	}
+	if packageErr != nil {
+		return "package_environment_unavailable"
+	}
+	if ecosystemName == "" || !strings.EqualFold(r.Finding.Ecosystem, ecosystemName) || len(r.Dependency.Versions) != 1 {
+		return "source_requires_local_verification"
+	}
+	if r.Reason == "unsupported_installed_version" {
+		return r.Reason
+	}
+	affected, err := githubalerts.AffectedBy(r.Dependency.Versions[0], r.Finding.AffectedRange)
+	if err != nil {
+		return "source_requires_local_verification"
+	}
+	if !affected {
+		return "not_in_affected_range"
+	}
+	return r.Reason
+}
+
+// dependabotCandidate builds the candidate findings for a Dependabot project
+// from local evidence. Baseline alerts remain while any candidate version of
+// their package is inside the alert range (or the range cannot be evaluated);
+// versions new to the lockfile are looked up in the GitHub advisory database.
+func (e Engine) dependabotCandidate(ctx context.Context, cfg config.Config, ecosystemName string, provider ecosystem.FixProvider, baseline []vulnscan.Finding, before, after map[string]ecosystem.FixDependency) (vulnscan.Report, error) {
+	var report vulnscan.Report
+	for _, f := range baseline {
+		if f.Source != dependabotSource || f.Kind == "image" || !strings.EqualFold(f.Ecosystem, ecosystemName) {
+			continue
+		}
+		for _, version := range after[provider.FixName(f.Package)].Versions {
+			if affected, err := githubalerts.AffectedBy(version, f.AffectedRange); err != nil || affected {
+				report.Findings = append(report.Findings, f)
+				break
+			}
+		}
+	}
+	changed := map[string][]string{}
+	for name, dependency := range after {
+		for _, version := range dependency.Versions {
+			if !slices.Contains(before[name].Versions, version) {
+				changed[name] = append(changed[name], version)
+			}
+		}
+	}
+	if len(changed) == 0 {
+		return report, nil
+	}
+	advisories, err := e.Advisories(ctx, cfg, ecosystemName, changed)
+	if err != nil {
+		return report, err
+	}
+	report.Findings = append(report.Findings, advisories...)
+	return report, nil
 }
 
 var versionPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){0,3}$`)
@@ -504,6 +585,11 @@ func (e Engine) Run(ctx context.Context, ws config.Workspace, cfg config.Config,
 			return updater.NewDockerRunnerForProfile(cfg.Update.Egress, mutationUser(), p.Platform)(ctx, p.Image, args, root)
 		}
 	}
+	if e.Advisories == nil {
+		e.Advisories = func(ctx context.Context, cfg config.Config, ecosystemName string, packages map[string][]string) ([]vulnscan.Finding, error) {
+			return (githubalerts.Client{}).Affecting(ctx, cfg.GithubAdvisories, ecosystemName, packages)
+		}
+	}
 	baseline, err := e.Scan(ctx, ws.Path, ws, cfg, true)
 	if err != nil {
 		return result, err
@@ -514,10 +600,15 @@ func (e Engine) Run(ctx context.Context, ws config.Workspace, cfg config.Config,
 	files := []string{}
 	manifest := ""
 	var packageErr error
+	dependabot := cfg.VulnScan.DependencySource == dependabotSource
+	advisoryName := advisoryEcosystem(ws.Stack)
+	var inventory map[string]ecosystem.FixDependency
 	needsPackages := false
 	preliminary, _ := Plan(baseline.Findings, nil, options)
 	for _, r := range preliminary {
-		if r.Finding.Kind != "image" && r.Finding.Source != "github-dependabot" && (r.Reason == "" || r.Reason == "unsupported_installed_version") {
+		// Dependabot findings never carry an installed version, so they reach
+		// this point as unsupported_installed_version and need the lockfile.
+		if r.Finding.Kind != "image" && (r.Reason == "" || r.Reason == "unsupported_installed_version") {
 			needsPackages = true
 		}
 	}
@@ -554,6 +645,7 @@ func (e Engine) Run(ctx context.Context, ws config.Workspace, cfg config.Config,
 				if len(output) > 1<<20 || json.Unmarshal([]byte(output), &inspected) != nil {
 					return errors.New("invalid bounded dependency inspection JSON")
 				}
+				inventory = inspected
 				for _, f := range baseline.Findings {
 					metadata[f.Package] = inspected[provider.FixName(f.Package)]
 				}
@@ -569,18 +661,14 @@ func (e Engine) Run(ctx context.Context, ws config.Workspace, cfg config.Config,
 	imageGroups := map[string][]int{}
 	for i := range plan {
 		r := &plan[i]
-		if r.Finding.Source == "github-dependabot" && r.Reason != "filtered" && r.Reason != "no_fix" {
-			r.Reason = "source_requires_local_verification"
+		if r.Finding.Source == dependabotSource && r.Finding.Kind != "image" {
+			r.Reason = verifyDependabot(*r, advisoryName, packageErr)
 		}
 		if r.Reason != "" {
 			continue
 		}
 		if r.Finding.Kind == "image" {
 			imageGroups[r.Finding.Image] = append(imageGroups[r.Finding.Image], i)
-			continue
-		}
-		if r.Finding.Source == "github-dependabot" {
-			r.Reason = "source_requires_local_verification"
 			continue
 		}
 		if packageErr != nil {
@@ -710,7 +798,12 @@ func (e Engine) Run(ctx context.Context, ws config.Workspace, cfg config.Config,
 					copyWS := ws
 					copyWS.Path = root
 					copyWS.DockerImages = nil
-					report, err := e.Scan(ctx, root, copyWS, cfg, false)
+					var report vulnscan.Report
+					if dependabot {
+						report, err = e.dependabotCandidate(ctx, cfg, advisoryName, provider, baseline.Findings, inventory, installed)
+					} else {
+						report, err = e.Scan(ctx, root, copyWS, cfg, false)
+					}
 					if err != nil {
 						return err
 					}
@@ -831,7 +924,10 @@ func (e Engine) Run(ctx context.Context, ws config.Workspace, cfg config.Config,
 	result.Rescan = vulnscan.StructuredFindings(post.Findings)
 	for _, r := range plan {
 		finding := vulnscan.StructuredFindings([]vulnscan.Finding{r.Finding})[0]
-		if r.Reason == "" && (r.Finding.Kind != "image" || result.Complete) && !remains(r.Finding, post.Findings) {
+		// Repository alerts describe pushed code only, so a Dependabot repair
+		// rests on its verified candidate; post still reports the open alert.
+		localOnly := r.Finding.Source == dependabotSource && r.Finding.Kind != "image"
+		if r.Reason == "" && (r.Finding.Kind != "image" || result.Complete) && (localOnly || !remains(r.Finding, post.Findings)) {
 			result.Fixed = append(result.Fixed, FixedFinding{JSONFinding: finding, TargetVersion: r.TargetVersion})
 		} else {
 			reason := r.Reason

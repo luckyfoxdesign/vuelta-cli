@@ -82,15 +82,25 @@ profile, commit, push or confirmation prompt is required. Use a fresh checkout
 when automation intends to commit the resulting changes.
 
 Transitive npm repairs change only the lockfile when the parent range allows it.
-`needs_parent_upgrade`, `needs_major`, `no_fix`, `filtered` and
-`source_requires_local_verification` explain skipped findings without granting
-broader mutation authority. Image candidates stay within the supported release
-line and must clear the selected finding before copyback. Other findings may remain.
+`needs_parent_upgrade`, `needs_major`, `no_fix`, `filtered`,
+`not_in_affected_range` and `source_requires_local_verification` explain skipped
+findings without granting broader mutation authority. Image candidates stay within
+the supported release line and must clear the selected finding before copyback.
+Other findings may remain.
+
+Dependabot alerts carry a vulnerable range, not an installed version. `fix` repairs
+one only when the workspace lockfile holds exactly one numeric version of the
+package inside that range (otherwise `source_requires_local_verification`,
+`unsupported_installed_version` or `not_in_affected_range`). Repository alerts
+cannot see an unpushed copy, so the candidate is verified locally: no installed
+version of the package may remain in the alert range, and every package version
+new to the lockfile is checked against the GitHub advisory database (at most 100,
+fail closed). `rescan` still lists the alert until the change is pushed.
 
 npm, pnpm, Bun and Poetry have real repair acceptance evidence. Bun is supported
 by `fix` and its built-in rescan; standalone Bun `scan` is unsupported. uv/pip-tools
 have code coverage but remain outside the recorded real acceptance matrix.
-Live Dependabot repair requires separate local-verification work. Alpine 3.10
+Live Dependabot repair has code coverage only; real acceptance is pending. Alpine 3.10
 previously produced an incomplete scan; this is not a verified no-fix outcome.
 
 ## Configuration and security

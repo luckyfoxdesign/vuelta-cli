@@ -177,33 +177,3 @@ func TestPlanChoosesSmallestCompatibleFix(t *testing.T) {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
 }
-
-func TestRunSkipsDependabotUntilLocallyVerified(t *testing.T) {
-	root := t.TempDir()
-	manifest := filepath.Join(root, "package.json")
-	const original = `{"dependencies":{"demo":"1.0.0"}}`
-	if err := os.WriteFile(manifest, []byte(original), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// Dependabot reports no installed version, so the fix cannot be confirmed locally.
-	finding := vulnscan.Finding{ID: "GHSA-test", Package: "demo", FixedVersion: "1.0.1", Severity: "HIGH", Source: "github-dependabot"}
-	engine := Engine{
-		Scan: func(context.Context, string, config.Workspace, config.Config, bool) (vulnscan.Report, error) {
-			return vulnscan.Report{Findings: []vulnscan.Finding{finding}}, nil
-		},
-		Prepare: func(context.Context, config.Workspace, config.Config) (config.ToolchainProfile, error) {
-			t.Fatal("dependabot finding must not start package preparation")
-			return config.ToolchainProfile{}, nil
-		},
-		Command: func(context.Context, config.ToolchainProfile, []string, string) (string, error) {
-			t.Fatal("dependabot finding must not run package commands")
-			return "", nil
-		},
-	}
-	result, err := engine.Run(context.Background(), config.Workspace{Path: root, Stack: "node", PackageManager: "npm"}, config.Config{}, Options{})
-	data, readErr := os.ReadFile(manifest)
-	if err != nil || readErr != nil || string(data) != original || len(result.ChangedFiles) != 0 || len(result.Fixed) != 0 ||
-		len(result.Skipped) != 1 || result.Skipped[0].Reason != "source_requires_local_verification" {
-		t.Fatalf("dependabot finding was not skipped with its reason: %+v, %v", result, err)
-	}
-}

@@ -45,9 +45,10 @@ func TestScanReadsDependabotAndGlobalAdvisory(t *testing.T) {
 		methods = append(methods, r.Method)
 		switch r.URL.Path {
 		case "/repos/acme/widget/dependabot/alerts":
-			_, _ = fmt.Fprint(w, `[{"number":1,"dependency":{"package":{"name":"example","ecosystem":"go"},"manifest_path":"go.mod","scope":"runtime","relationship":"direct"},"security_advisory":{"ghsa_id":"GHSA-1234-5678-9abc","cve_id":"CVE-2026-1234","severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"1.2.3"}}}]`)
+			_, _ = fmt.Fprint(w, `[{"number":1,"dependency":{"package":{"name":"example","ecosystem":"go"},"manifest_path":"go.mod","scope":"runtime","relationship":"direct"},"security_advisory":{"ghsa_id":"GHSA-1234-5678-9abc","cve_id":"CVE-2026-1234","severity":"high"},"security_vulnerability":{"package":{"name":"example","ecosystem":"go"},"vulnerable_version_range":">= 1.0.0, < 1.2.3","first_patched_version":{"identifier":"1.2.3"}}}]`)
 		case "/advisories/GHSA-1234-5678-9abc":
-			_, _ = fmt.Fprint(w, `{"ghsa_id":"GHSA-1234-5678-9abc","severity":"high","first_patched_version":{"identifier":"1.2.3"}}`)
+			// Global advisories report first_patched_version as a plain string.
+			_, _ = fmt.Fprint(w, `{"ghsa_id":"GHSA-1234-5678-9abc","severity":"high","vulnerabilities":[{"package":{"name":"example","ecosystem":"go"},"vulnerable_version_range":">= 1.0.0, < 1.2.3","first_patched_version":"1.2.3"},{"package":{"name":"other","ecosystem":"go"},"vulnerable_version_range":null,"first_patched_version":null}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -58,7 +59,7 @@ func TestScanReadsDependabotAndGlobalAdvisory(t *testing.T) {
 	if err != nil || len(findings) != 1 {
 		t.Fatalf("Scan() = %+v, %v", findings, err)
 	}
-	if findings[0].ID != "GHSA-1234-5678-9abc" || findings[0].FixedVersion != "1.2.3" {
+	if findings[0].ID != "GHSA-1234-5678-9abc" || findings[0].FixedVersion != "1.2.3" || findings[0].AffectedRange != ">= 1.0.0, < 1.2.3" {
 		t.Fatalf("unexpected finding: %+v", findings[0])
 	}
 	if findings[0].InstalledVersion != "" || findings[0].Dependency != "direct" || findings[0].Ecosystem != "go" || len(findings[0].Aliases) != 1 {
@@ -221,5 +222,85 @@ func TestScanBoundsResponseBody(t *testing.T) {
 	_, err := testClient(server).Scan(context.Background(), testWorkspace(t), config.GithubAdvisoriesConfig{APIURL: server.URL})
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exceeded %d bytes", maxResponseBytes)) {
 		t.Fatalf("expected bounded response body error, got %v", err)
+	}
+}
+
+func TestAffectedBy(t *testing.T) {
+	for _, tc := range []struct {
+		version, vulnerableRange string
+		affected, invalid        bool
+	}{
+		{version: "1.0.0", vulnerableRange: ">= 1.0.0, < 1.0.1", affected: true},
+		{version: "1.0.1", vulnerableRange: ">= 1.0.0, < 1.0.1"},
+		{version: "0.9.9", vulnerableRange: ">= 1.0.0, < 1.0.1"},
+		{version: "1.2", vulnerableRange: "<= 1.2.0", affected: true},
+		{version: "1.2.3", vulnerableRange: "= 1.2.3", affected: true},
+		{version: "2.0.0", vulnerableRange: "> 1.9", affected: true},
+		{version: "1.0.0", vulnerableRange: "", invalid: true},
+		{version: "1.0.0", vulnerableRange: "^1.0.0", invalid: true},
+		{version: "1.0.0", vulnerableRange: "< 0.1.0, >= 1.0.0-beta", invalid: true},
+		{version: "1.0.0-rc.1", vulnerableRange: "< 1.0.1", invalid: true},
+	} {
+		affected, err := AffectedBy(tc.version, tc.vulnerableRange)
+		if (err != nil) != tc.invalid || affected != tc.affected {
+			t.Errorf("AffectedBy(%q, %q) = %v, %v", tc.version, tc.vulnerableRange, affected, err)
+		}
+	}
+}
+
+func TestAffectingAttributesAdvisoriesToQueriedVersions(t *testing.T) {
+	var query string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/advisories" || r.Header.Get("Authorization") != "Bearer "+testToken {
+			http.NotFound(w, r)
+			return
+		}
+		query = r.URL.RawQuery
+		_, _ = fmt.Fprint(w, `[
+			{"ghsa_id":"GHSA-aaaa","severity":"high","vulnerabilities":[
+				{"package":{"name":"Demo_Pkg","ecosystem":"pip"},"vulnerable_version_range":"< 2.0.1","first_patched_version":"2.0.1"},
+				{"package":{"name":"unrelated","ecosystem":"pip"},"vulnerable_version_range":"not a range","first_patched_version":null}]},
+			{"ghsa_id":"GHSA-bbbb","severity":"low","vulnerabilities":[
+				{"package":{"name":"demo-pkg","ecosystem":"pip"},"vulnerable_version_range":">= 3.0.0","first_patched_version":null}]}]`)
+	}))
+	defer server.Close()
+
+	t.Setenv("GITHUB_TOKEN", testToken)
+	findings, err := testClient(server).Affecting(context.Background(), config.GithubAdvisoriesConfig{APIURL: server.URL, TokenEnv: "GITHUB_TOKEN"}, "pip", map[string][]string{"demo-pkg": {"2.0.0"}})
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("Affecting() = %+v, %v", findings, err)
+	}
+	f := findings[0]
+	if f.ID != "GHSA-aaaa" || f.Package != "Demo_Pkg" || f.InstalledVersion != "2.0.0" || f.FixedVersion != "2.0.1" || f.Severity != "HIGH" || f.Source != "github-dependabot" {
+		t.Fatalf("unexpected finding: %+v", f)
+	}
+	if !strings.Contains(query, "affects=demo-pkg%402.0.0") || !strings.Contains(query, "ecosystem=pip") {
+		t.Fatalf("unexpected advisory query: %s", query)
+	}
+}
+
+func TestAffectingFailsClosed(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `[{"ghsa_id":"GHSA-aaaa","severity":"high","vulnerabilities":[{"package":{"name":"demo","ecosystem":"npm"},"vulnerable_version_range":"^1.0.0","first_patched_version":"1.0.1"}]}]`)
+	}))
+	defer server.Close()
+	cfg := config.GithubAdvisoriesConfig{APIURL: server.URL}
+	many := map[string][]string{}
+	for i := 0; i <= maxAffects; i++ {
+		many[fmt.Sprintf("pkg%d", i)] = []string{"1.0.0"}
+	}
+	for name, tc := range map[string]struct {
+		ecosystem string
+		packages  map[string][]string
+	}{
+		"unsupported range":     {ecosystem: "npm", packages: map[string][]string{"demo": {"1.0.0"}}},
+		"non-numeric version":   {ecosystem: "npm", packages: map[string][]string{"demo": {"1.0.0-beta"}}},
+		"name splits the query": {ecosystem: "npm", packages: map[string][]string{"demo,evil": {"1.0.0"}}},
+		"invalid ecosystem":     {ecosystem: "npm&type=malware", packages: map[string][]string{"demo": {"1.0.0"}}},
+		"too many versions":     {ecosystem: "npm", packages: many},
+	} {
+		if findings, err := testClient(server).Affecting(context.Background(), cfg, tc.ecosystem, tc.packages); err == nil {
+			t.Errorf("%s: expected failure, got %+v", name, findings)
+		}
 	}
 }
