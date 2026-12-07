@@ -1,4 +1,4 @@
-# vuelta-app Project Map
+# vuelta Project Map
 <!-- Repo-local map is the source of truth for this repo internals. -->
 <!-- Workspace ../PROJECT_MAP.md aggregates repo maps and should not duplicate this detail. -->
 
@@ -6,7 +6,7 @@
 
 - Keep generated facts inside `generated` block.
 - Keep short repo-local notes inside `manual` block.
-- Store long architecture decisions in workspace `../docs/product/architecture/`.
+- Store long architecture decisions in workspace `../docs/product/architecture/vuelta/`.
 - Update this map when repo structure, entrypoints, commands, routes, jobs, models, or configs change.
 - Keep the repo-local update script at `scripts/update-project-map.sh`.
 
@@ -98,7 +98,7 @@ make build                     # both cross-build targets
 
 - Vuelta is a one-shot vulnerability CLI: scan and fix, with config/project/environment helpers.
 - `scan --read-only` accepts tracked allowlisted inputs and writes no project config or state. JSON uses `schema_version: 1` and structured `findings`.
-- `scan image` accepts versioned digest/platform metadata on stdin and exact repository allowlists; scans full OS/library inventories with explicit partial coverage and production-export comparison. Contract: `../docs/product/architecture/image-digest-scanning.md`.
+- `scan image` accepts versioned digest/platform metadata on stdin and exact repository allowlists; scans full OS/library inventories with explicit partial coverage and production-export comparison. Contract: `../docs/product/architecture/vuelta/image-digest-scanning.md`.
 - `acceptance/image-smoke.sh` runs the built Linux CLI against public digest-pinned synthetic images; workflow dispatch modes publish fixtures or run image acceptance and upload a gated 30-day Linux artifact. Fixture recipe and commands: `acceptance/image-fixtures/README.md`.
 - Ordinary scan may onboard the exact root and save bounded reports/image drift. There are no update plans, SQLite history, scheduler, bridge, commits, push, or deployment commands.
 - `fix` scans, selects conservative candidates, mutates a private copy in containers with scripts disabled, verifies candidates and copies back only manifest/lock files or image references.
@@ -108,6 +108,7 @@ make build                     # both cross-build targets
 
 ## Conventions
 
+- Gate: `bash scripts/verify.sh` runs lint and test in Docker; tasks with `project: vuelta` stop on its exit code.
 - `internal/config` never auto-discovers projects. The CLI onboarding resolver checks only the exact selected root and passes a resolved workspace into config validation.
 - New workspaces persist stable names and project-scoped changed-path allowlists; unnamed legacy workspaces use a warning-only basename fallback without automatic rewrites.
 - Go module dependencies are managed only via `docker compose run --rm tidy`, never a host-installed `go`.
@@ -119,5 +120,5 @@ make build                     # both cross-build targets
 - Scanner and egress proxy builds run without `--pull` and reuse a present local base; the scanner Dockerfiles have no `# syntax` line. `update.egress.ca_certificate_file` reaches only the Node install step as the BuildKit secret `vuelta_machine_ca`, outside the cache key.
 - Container scans lazily build the embedded egress proxy, verify its exact local image identity, and manage only labeled Vuelta-owned network/container resources; no source checkout or Compose startup is required.
 - `.golangci.yml` targets golangci-lint v2's config schema (`version: "2"`), matching the tag-and-digest-pinned `golangci/golangci-lint:v2.12.2-alpine` image in `compose.yml`; refresh its multi-platform index digest with the controlled process in `README.md`.
-- `configinit.IsTerminal` classifies stdin as interactive whenever it is a character device, which also matches `/dev/null`; unattended invocations without an explicit `--no-input` are misclassified as interactive (no hang, but the wrong error shape). See `../docs/product/architecture/stack-resolution.md`.
+- `configinit.IsTerminal` classifies stdin as interactive whenever it is a character device, which also matches `/dev/null`; unattended invocations without an explicit `--no-input` are misclassified as interactive (no hang, but the wrong error shape). See `../docs/product/architecture/vuelta/stack-resolution.md`.
 <!-- manual:end -->

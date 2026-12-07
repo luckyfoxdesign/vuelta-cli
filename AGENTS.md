@@ -1,6 +1,6 @@
-# vuelta-app — Codex Instructions
+# vuelta — Codex Instructions
 
-This repo belongs to workspace `dev/vuelta`. Product docs, backlog, and task flow live in `../docs/`, `../AGENTS.md`, and `../CLAUDE.md`. This file contains only repo-local rules.
+This repo belongs to workspace `dev/maintenance-worker-workspace`, checked out as `vuelta/`; tasks use `project: vuelta`. Product docs, backlog, and task flow live in `../docs/`, `../AGENTS.md`, and `../CLAUDE.md`. This file contains only repo-local rules.
 
 ## Source Of Truth
 
@@ -37,7 +37,7 @@ Use protected blocks:
 <!-- manual:end -->
 ```
 
-Scripts may edit only the `generated` block. Long architecture decisions live in `../docs/product/architecture/`.
+Scripts may edit only the `generated` block. Long architecture decisions live in `../docs/product/architecture/vuelta/`.
 
 `scripts/update-project-map.sh` is repo-specific. It updates only this repo's `PROJECT_MAP.md`. If not implemented, keep an explicit TODO stub.
 
@@ -54,6 +54,19 @@ Use the full algorithm in workspace `../AGENTS.md`.
 - Adhoc updates use a minimal private copy, disable project tests, reject every
   change outside the recognized manifest/lock pair, and atomically copy back
   only those files after confirmation.
+
+## Verification Gates
+
+`scripts/verify.sh` is this repo's single gate. It runs the gates below in order and exits non-zero on the first failure. A task stops on that exit code, not on a judgement about the code.
+
+| Gate | Command | Required |
+|---|---|---|
+| lint | `docker compose run --rm lint` (golangci-lint) | yes |
+| test | `docker compose run --rm --build --quiet-build test` (`go test ./...`) | yes |
+| typecheck | — | no |
+| build | — | no |
+
+The table mirrors `scripts/verify.sh`. Protocol: workspace `../docs/product/architecture/verification-contract.md`.
 
 ## Testing
 

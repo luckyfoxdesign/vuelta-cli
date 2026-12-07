@@ -1,6 +1,6 @@
-# vuelta-app
+# vuelta
 
-Part of workspace `dev/vuelta`. Product docs, backlog, and shared commands live in `../docs/`, `../AGENTS.md`, `../CLAUDE.md`, and `../.claude/commands/`.
+Part of workspace `dev/maintenance-worker-workspace`, checked out as `vuelta/`; tasks use `project: vuelta`. Product docs, backlog, and shared commands live in `../docs/`, `../AGENTS.md`, `../CLAUDE.md`, and `../.claude/commands/`.
 
 This file is repo-local context only.
 
@@ -15,7 +15,7 @@ Protected blocks:
 - `generated`: facts that scripts may rewrite;
 - `manual`: short repo-local notes, conventions, sharp edges.
 
-Long architecture decisions live in `../docs/product/architecture/`.
+Long architecture decisions live in `../docs/product/architecture/vuelta/`.
 
 Update the map with `scripts/update-project-map.sh`. The script is repo-specific and updates only the generated block.
 
@@ -38,11 +38,12 @@ allowlisted inputs without project writes. `fix` verifies candidates in private
 container-mutated copies and returns only admitted manifest/lock or image edits.
 Ordinary scans may onboard the exact root and save bounded reports.
 Historical deploy/gateway and corpus/update harness code is inert in `attic/`.
-See `../docs/product/architecture/vulnerability-focus.md`.
+See `../docs/product/architecture/vuelta/vulnerability-focus.md`.
 
 ## Code Quality
 
 ```bash
+bash scripts/verify.sh   # single gate: lint + test in Docker
 docker compose run --rm lint
 docker compose run --rm test
 ```
